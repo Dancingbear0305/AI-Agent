@@ -16,3 +16,27 @@ $('#confirm-imports').onclick=()=>guarded(async()=>{if(importBusy)return;importB
 $('#import-files').onchange=e=>{guarded(()=>stageFiles(e.target.files));e.target.value='';};
 const drop=$('#drop-zone');drop.ondragover=e=>{e.preventDefault();drop.classList.add('dragover');};drop.ondragleave=()=>drop.classList.remove('dragover');drop.ondrop=e=>{e.preventDefault();drop.classList.remove('dragover');guarded(()=>stageFiles(e.dataTransfer.files));};
 const mode=new URLSearchParams(location.search).get('mode');if(mode==='embed'||mode==='compact'){document.body.classList.add('embedded');if(mode==='embed'){const nav=$('aside nav');nav.classList.add('embedded-tabs');$('main').prepend(nav);}else document.body.classList.add('compact');}if(new URLSearchParams(location.search).get('theme')==='dark')document.body.classList.add('dark');
+
+// Same-origin shell integration: never trust messages from unrelated windows.
+if(new URLSearchParams(location.search).get('shell')==='ditto'){
+    document.body.classList.add('ditto-surface');
+    $('#welcome h2').textContent='你好！我是 Ditto AI，可以幫你查詢知識與作業流程。';
+    $('#welcome p').textContent='回答附上參考來源，也能直接回饋與修正知識。';
+    let shellRequest=0;
+    window.addEventListener('message',e=>{
+        if(e.origin!==location.origin||e.source!==window.parent||e.data?.type!=='ditto-demo')return;
+        const action=e.data.action;
+        if(!['chat','knowledge','import','records','prompt','new-chat'].includes(action))return;
+        const request=++shellRequest;
+        guarded(async()=>{
+            await appReady;
+            if(request!==shellRequest)return;
+            if($('#import-dialog').open)$('#import-dialog').close();
+            if(action==='new-chat'){$('#new-chat').click();await navigate('chat');return;}
+            await navigate(action==='import'?'knowledge':action);
+            if(request!==shellRequest)return;
+            if(action==='import'){fillCategories($('#import-category'),'未分類');$('#import-dialog').showModal();}
+        });
+    });
+    appReady.then(()=>window.parent.postMessage({type:'ditto-agent-ready'},location.origin));
+}

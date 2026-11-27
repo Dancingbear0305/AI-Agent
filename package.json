@@ -1,7 +1,7 @@
 {
   "private": true,
   "scripts": {
-    "test": "node tests/ui.cjs"
+    "test": "node tests/ui.cjs && node tests/demo.cjs"
   },
   "devDependencies": {
     "jsdom": "31.0.1"

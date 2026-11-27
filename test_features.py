@@ -66,7 +66,7 @@ class FeatureTests(unittest.TestCase):
             base=f'http://127.0.0.1:{server.server_port}'
             with urllib.request.urlopen(base+'/files/'+preview['token']) as response:
                 self.assertEqual(response.read(),data);self.assertIn('attachment',response.headers['Content-Disposition'])
-            for asset in ['/demo','/widget.js','/widget.css','/library.js','/demo.js','/demo.css']:
+            for asset in ['/demo','/widget.js','/widget.css','/library.js','/demo.js','/demo.css','/demo-watermark.svg']:
                 with urllib.request.urlopen(base+asset) as response:self.assertEqual(response.status,200)
             with urllib.request.urlopen(base+'/?mode=embed') as response:self.assertIn("frame-ancestors 'self'",response.headers['Content-Security-Policy'])
         finally:server.shutdown();server.server_close();thread.join()
