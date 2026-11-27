@@ -2,6 +2,7 @@
 """Ditto Lab: Python 3.10+, optional MySQL backend and versioned image attachments."""
 import collections, datetime, json, os, re, sqlite3, urllib.request, urllib.parse
 import base64, binascii, difflib, io, uuid
+import features
 from database import load_env, mysql_connection
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -55,6 +56,7 @@ def init():
         CREATE TABLE IF NOT EXISTS knowledge_media(id INTEGER PRIMARY KEY, knowledge_id INTEGER REFERENCES knowledge(id), version INTEGER, image_id VARCHAR(64), UNIQUE(knowledge_id,version,image_id));
         CREATE TABLE IF NOT EXISTS answer_rewrites(id INTEGER PRIMARY KEY, original_id INTEGER REFERENCES queries(id), query_id INTEGER REFERENCES queries(id));
         ''')
+        features.init(c)
         if not c.execute('SELECT 1 FROM lab_lock').fetchone(): c.execute('INSERT INTO lab_lock(id) VALUES(1)')
         if not c.execute('SELECT 1 FROM knowledge').fetchone():
             for title,tags,content in SEEDS:
@@ -68,14 +70,17 @@ def media(c, kid, version):
 
 def documents(c):
     docs=rows(c,'SELECT * FROM knowledge ORDER BY id')
-    for d in docs: d['images']=media(c,d['id'],d['version'])
+    for d in docs:
+        d['images']=media(c,d['id'],d['version']);features.enrich(c,d)
     return docs
 
-def revisions(c):
-    result=rows(c,'SELECT * FROM revisions ORDER BY knowledge_id,version')
+def revisions(c,kid=None):
+    result=rows(c,'SELECT * FROM revisions'+(' WHERE knowledge_id=?' if kid is not None else '')+' ORDER BY knowledge_id,version',(kid,) if kid is not None else ())
     previous={}
     for r in result:
         old=previous.get(r['knowledge_id'])
+        cat=c.execute('SELECT category FROM revision_categories WHERE knowledge_id=? AND version=?',(r['knowledge_id'],r['version'])).fetchone()
+        r['category']=cat['category'] if cat else '未分類'
         r['before_content']=old['content'] if old else ''
         r['initial']=old is None and r['actor']=='系統' and r['reason']=='初始虛構資料'
         r['images']=media(c,r['knowledge_id'],r['version'])
@@ -150,9 +155,11 @@ def model_answer(question, sources, prompt):
         raise Problem('模型連線或回應失敗，請檢查伺服器模型設定；本次未寫入查詢。',502)
 
 def get_api(path, params):
+    extra=features.get(path,params,globals())
+    if extra is not None:return extra
     with connect() as c:
         if path=='/api/state':
-            return {'users':USERS,'mode':os.environ.get('AI_MODE','demo'),'knowledge':documents(c),'revisions':revisions(c),'database':os.environ.get('DB_BACKEND','sqlite'),'prompt':dict(c.execute('SELECT * FROM prompts ORDER BY id DESC LIMIT 1').fetchone())}
+            return {'users':USERS,'mode':os.environ.get('AI_MODE','demo'),'knowledge':[] if params.get('light') else documents(c),'revisions':[] if params.get('light') else revisions(c),'categories':[r['name'] for r in rows(c,'SELECT name FROM categories ORDER BY name')],'database':os.environ.get('DB_BACKEND','sqlite'),'prompt':dict(c.execute('SELECT * FROM prompts ORDER BY id DESC LIMIT 1').fetchone())}
         if path=='/api/records':
             queries=rows(c,'SELECT * FROM queries ORDER BY id DESC')
             for q in queries: q['sources']=json.loads(q['sources'])
@@ -165,6 +172,8 @@ def get_api(path, params):
 
 def post_api(path,b):
     who=actor(b)
+    extra=features.post(path,b,who,globals())
+    if extra is not None:return extra
     if path=='/api/ask':
         original=None
         if b.get('concise_of') is not None:
@@ -204,7 +213,7 @@ def post_api(path,b):
             c.execute('INSERT INTO feedback(query_id,actor,correctness,satisfaction,note,created_at) VALUES(?,?,?,?,?,?)',(qid,who,correctness,satisfaction,note,now()))
             return {'ok':True}
         if path=='/api/knowledge':
-            title=required(b,'title',200); tags=required(b,'tags',1000); content=required(b,'content',15000); reason=required(b,'reason',1000)
+            title=required(b,'title',200); tags=required(b,'tags',1000); content=required(b,'content',100000); reason=required(b,'reason',1000)
             kid=b.get('id'); qid=b.get('query_id')
             image_data=validate_images(b.get('new_images',[]))
             keep=b.get('images',None)
@@ -234,6 +243,7 @@ def post_api(path,b):
                 keep.append(image_id)
             for image_id in dict.fromkeys(keep):
                 c.execute('INSERT INTO knowledge_media(knowledge_id,version,image_id) VALUES(?,?,?)',(kid,version,image_id))
+            features.save(c,b,kid,version,who,globals())
             return {'id':kid,'version':version}
         if path=='/api/prompt':
             content=required(b,'content',10000); reason=required(b,'reason',1000)
@@ -250,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         payload=json.dumps(data,ensure_ascii=False).encode() if kind.startswith('application/json') else data
         self.send_response(status); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(payload)))
         self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Cache-Control','no-store')
-        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'")
         self.end_headers(); self.wfile.write(payload)
     def do_GET(self):
         try:
@@ -262,7 +272,12 @@ class Handler(BaseHTTPRequestHandler):
                 with connect() as c: item=c.execute('SELECT content FROM images WHERE id=?',(image_id,)).fetchone()
                 if not item: raise Problem('圖片不存在',404)
                 self.send(200,base64.b64decode(item['content']),'image/png');return
-            files={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8')}
+            if url.path.startswith('/files/'):
+                token=url.path.removeprefix('/files/')
+                with connect() as c:item=c.execute('SELECT filename,raw FROM imports WHERE token=? AND knowledge_id IS NOT NULL',(token,)).fetchone()
+                if not item:raise Problem('檔案不存在',404)
+                raw=base64.b64decode(item['raw']);self.send_response(200);self.send_header('Content-Type','application/octet-stream');self.send_header('Content-Disposition',"attachment; filename*=UTF-8''"+urllib.parse.quote(item['filename'],safe=''));self.send_header('Content-Length',str(len(raw)));self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(raw);return
+            files={'/library.js':('library.js','text/javascript; charset=utf-8'),'/widget.css':('widget.css','text/css; charset=utf-8'),'/widget.js':('widget.js','text/javascript; charset=utf-8'),'/demo':('demo.html','text/html; charset=utf-8'),'/demo.js':('demo.js','text/javascript; charset=utf-8'),'/demo.css':('demo.css','text/css; charset=utf-8'),'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8')}
             if url.path not in files: raise Problem('找不到資源',404)
             name,kind=files[url.path]; self.send(200,(ROOT/'static'/name).read_bytes(),kind)
         except Problem as e: self.send(e.status,{'error':e.message})

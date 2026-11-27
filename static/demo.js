@@ -1,0 +1,1 @@
+document.querySelector('#open-bot').onclick=()=>window.DittoAgent.open();document.querySelector('#show-bot').onclick=()=>window.DittoAgent.show();document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{document.querySelector('#agent-page').hidden=b.dataset.page!=='chat';document.querySelector('#other-page').hidden=b.dataset.page==='chat';});

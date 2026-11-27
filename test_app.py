@@ -15,7 +15,7 @@ class LabTests(unittest.TestCase):
         if os.environ.get('MYSQL_TEST')=='1':
             with app.connect() as c:
                 c.execute('SET FOREIGN_KEY_CHECKS=0')
-                for table in ['answer_rewrites','knowledge_media','images','feedback','revisions','queries','prompts','knowledge','lab_lock']:
+                for table in ['imports','revision_categories','knowledge_categories','categories','answer_rewrites','knowledge_media','images','feedback','revisions','queries','prompts','knowledge','lab_lock']:
                     c.execute('DROP TABLE IF EXISTS '+table)
                 c.execute('SET FOREIGN_KEY_CHECKS=1')
         app.init()

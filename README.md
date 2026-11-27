@@ -104,3 +104,49 @@ python -m unittest -v
 ```
 
 測試預設使用暫存 SQLite，不讀寫 MySQL 資料（測試檔會強制隔離）；詳細手動案例見 TESTING.md。JavaScript 語法可用 `node --check static/app.js` 檢查。
+
+## 批量匯入、分類及搜尋（新增）
+
+更新時需重新在 venv 執行 `pip install -r requirements.txt`，新增 pypdf 與 python-docx。程式啟動會建立附加資料表，保留舊知識、查詢與歷史；舊知識預設「未分類」。資料庫變更前先依既有流程備份 cindydb，不需要重裝 MySQL。
+
+- 共同知識庫現在一列一篇，顯示總篇數與搜尋符合數。先顯示摘要，展開時才載入全文、圖片、原檔下載及修訂歷史。
+- 新增／修改／批量匯入都能選分類，可新增分類。分類隨版本保存；一篇一個主分類，關鍵字欄位仍可使用多個標籤。
+- 搜尋支援標題、關鍵字、正文的部分文字與多詞 AND，忽略英文大小寫；停止輸入 300ms 才查詢。每頁 20 篇，舊請求結果不覆蓋新結果。不是錯字容錯或語意搜尋。
+- 搜尋使用 MySQL／SQLite 的 substring LIKE，包含 `%keyword%`，仍可能掃描正文；尚未以大量真實資料做壓測。前端不載入所有正文或歷史。大量知識應再評估中文 ngram 全文索引或搜尋服務。
+- 批量匯入每批最多 20 檔，逐檔解析、預覽並確認，可改標題、正文及分類；部分失敗不影響已成功項目，可單獨重試。上傳解析與確認匯入期間，請等候完成再繼續操作。
+- 文字 PDF、DOCX、UTF-8 TXT／MD：每檔最多 8 MB、解析後最多 10 萬字元；PDF 最多 200 頁，不接受加密 PDF。DOCX 擷取段落與表格文字，不保留排版或內嵌圖片；PDF 不擷取內嵌圖片及排版。
+- PNG／JPG／WebP：沿用圖片 2 MB 與像素限制。獨立圖片能作為知識附件匯入，但需在預覽填寫可查詢的說明，沒有自動 OCR。掃描 PDF 沒有文字時會提示先做 OCR，不把空內容當成解析成功。
+- 每檔原始內容、匯入人、時間與 SHA-256 留存於資料庫。相同內容不重複建立知識；每檔知識建立、原檔關聯與分類在同一交易提交。未確認的預覽超過 7 天，會在後續預覽時清除。
+
+## 嵌入模式與懸浮機器人（測試整合）
+
+啟動後開啟 `/demo`，例如 `http://虛擬機IP:8080/demo`。示範殼模擬外部導航與業務頁面，**不是正式 Ditto**。可切到「其他業務頁面」，直接開機器人查詢。
+
+- `/?mode=embed&theme=dark`：隱藏獨立側欄、使用橫向功能頁籤，供外層網站嵌入。
+- `/?mode=compact&theme=dark`：精簡聊天模式，供懸浮問答使用。
+- 機器人與問答框可拖曳，右下角可調整問答框大小，也支援方向鍵調整。具備收合、關閉及頁面固定入口重新開啟；位置、大小與開啟狀態存在 localStorage，會限制在目前視窗內。
+- 問答使用相同 API、知識與紀錄。最近 30 筆對話與測試身分保存在同分頁 sessionStorage，同來源的完整頁／懸浮 iframe 會同步；換分頁不保證同步，完整歷史仍在伺服器紀錄頁。瀏覽器儲存空間有限，失敗時會提示。
+
+正式 Ditto 建議由維護者設定**同來源反向代理**（例如 `/agent/`），並接真實登入／權限。本服務的 frame-ancestors 只允許同來源；沒有為任意外部網站開放 CORS 或 iframe。
+
+同來源掛載後，可以在 Ditto 的內容區放：
+
+```html
+<iframe src="/agent/?mode=embed&theme=dark" title="Ditto AI Agent"></iframe>
+```
+
+在全站共用版型底部載入機器人（網站 CSP 必須允許對應 script、style 及 frame）：
+
+```html
+<script defer src="/agent/widget.js" data-theme="dark"></script>
+<button onclick="DittoAgent.open()">開啟問答</button>
+```
+
+上述按鈕只是整合示意；嚴格 CSP 的網站應用既有外部 JavaScript 綁定 click，像 demo.js 一樣。可呼叫 `DittoAgent.open()` 開啟問答、`show()` 顯示收合機器人、`reset()` 恢復可見位置。機器人使用 Shadow DOM 隔離樣式，不會自動讀取宿主頁內容。
+
+反向代理 `/agent/` 必須保留尾端斜線，並剝除前綴後送進此服務；相對 API／資源網址因此能保留前綴。上傳上限與讀取逾時要由部署者配合調整（本服務 JSON 請求上限 12 MB）。不應直接在正式公開頁面掛上目前沒有登入保護的測試服務。
+
+## 新版檢查
+
+Python：`python -m unittest -v`（23 項，預設只使用暫存 SQLite）。
+可選的 DOM 互動檢查：Node.js 24.15+（或 package.json 所列支援版本），執行 `npm install` 後 `npm test`。不影響 Python 啟動；不用 npm 也能使用網站。

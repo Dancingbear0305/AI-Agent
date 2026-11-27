@@ -16,3 +16,6 @@ __pycache__/
 *.key
 .git
 test_app.py
+node_modules
+tests
+test_features.py
